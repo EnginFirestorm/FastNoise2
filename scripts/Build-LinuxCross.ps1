@@ -6,8 +6,16 @@
 .DESCRIPTION
     The toolchain is the one Unreal packages its Linux targets with (LINUX_MULTIARCH_ROOT,
     e.g. C:\UnrealToolchains\v26_clang-20.1.8-rockylinux8\): one clang for every target plus a
-    sysroot per target (x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnueabi). The library
-    links the sysroot's libstdc++ dynamically, as the WSL build (Build-Linux.sh) did.
+    sysroot per target (x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnueabi).
+
+    The library is compiled and linked against the toolchain's libc++, statically, exactly the
+    way UnrealBuildTool links every Linux module (-nostdinc++ with include/c++/v1, then
+    -nodefaultlibs + lib64/libc++.a + libc++abi.a). The plugin reads FastNoise's C++ types
+    directly (Metadata members hold std::function, the serialiser returns std::string), so both
+    sides must agree on the standard library's layout: under libstdc++ std::function is 32
+    bytes, under libc++ 48, which shifts every Metadata::MemberVariable from 80 to 96 bytes and
+    makes the plugin walk the member arrays with the wrong stride. Android is unaffected - the
+    NDK's libc++ sits on both sides there.
 
     cmake and ninja are Visual Studio's (found with vswhere), as in Build-Win64.ps1.
 
@@ -61,6 +69,10 @@ foreach ($t in $Targets) {
     $triple, $proc = $triples[$t]
     $sysroot = Join-Path $ToolchainRoot $triple
     if (-not (Test-Path $sysroot)) { throw "no sysroot for $t at $sysroot" }
+    $libcxxInclude = Join-Path $sysroot 'include\c++\v1'
+    $libcxx = Join-Path $sysroot 'lib64\libc++.a'
+    $libcxxabi = Join-Path $sysroot 'lib64\libc++abi.a'
+    foreach ($p in @($libcxxInclude, $libcxx, $libcxxabi)) { if (-not (Test-Path $p)) { throw "no libc++ for $t at $p" } }
     $buildDir = Join-Path $SourceDir "out\build\linux-$t"
 
     Write-Host "PHASE :: Linux $t configure ($triple, sysroot $sysroot)"
@@ -79,8 +91,12 @@ foreach ($t in $Targets) {
         "-DCMAKE_SYSROOT=$(& $fwd $sysroot)"
         "-DCMAKE_AR=$(& $fwd $ar)"
         "-DCMAKE_RANLIB=$(& $fwd $ranlib)"
-        '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld'
-        '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld'
+        "-DCMAKE_CXX_FLAGS=-nostdinc++ -isystem $(& $fwd $libcxxInclude)"
+        '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld -nodefaultlibs'
+        '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -nodefaultlibs'
+        # The standard libraries go at the END of the link line - archives named among the
+        # linker flags would come before the objects and resolve nothing.
+        "-DCMAKE_CXX_STANDARD_LIBRARIES=$(& $fwd $libcxx) $(& $fwd $libcxxabi) -lm -lc -lpthread -lgcc_s -lgcc"
         '-DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER'
         '-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY'
         '-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY'
@@ -95,6 +111,8 @@ foreach ($t in $Targets) {
     Invoke-Native -Exe $cmake -Arguments @('--build', (& $fwd $buildDir)) -Stage "Linux $t build"
     $so = Get-ChildItem -Path $buildDir -Recurse -Filter 'libFastNoise.so' -File | Select-Object -First 1
     if (-not $so) { throw "PHASE-FAILED :: Linux $t produced no libFastNoise.so" }
+    $needed = & (Join-Path $bin 'x86_64-unknown-linux-gnu-readelf.exe') -d $so.FullName | Select-String 'NEEDED'
+    if ($needed -match 'libstdc\+\+|libc\+\+') { throw "PHASE-FAILED :: Linux $t links a shared C++ library: $($needed -join '; ')" }
     Write-Host ("  {0}  ({1:N0} bytes)" -f $so.FullName, $so.Length)
 }
 

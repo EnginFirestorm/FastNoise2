@@ -22,6 +22,10 @@ param(
     [string] $PluginThirdParty = 'D:\GIT\PorismDIMsWorldGen\Plugins\PorismDIMsWorldGenerator\Source\ThirdParty\FastNoise2',
     [switch] $SkipHeaders,
     [switch] $SkipLibs,
+    # Copy only these platform folders (Windows-x86-64, Android-arm64-v8a, Android-x86_64,
+    # Linux-x86-64, Linux-arm64). Empty copies every platform that was built - which also
+    # replaces a platform with whatever older build still sits in its out folder.
+    [string[]] $Platforms = @(),
     # Keep the debug information in the copies. Only for chasing a crash inside
     # FastNoise itself — it multiplies the vendored size by roughly five, and
     # those bytes end up in git history and in the customer's package.
@@ -104,7 +108,13 @@ if (-not $SkipLibs) {
         @{ From = "$SourceDir\out\build\linux-x64\Release\lib\libFastNoise.so";             To = "$PluginThirdParty\libs\Linux-x86-64\libFastNoise.so" }
         @{ From = "$SourceDir\out\build\linux-arm64\Release\lib\libFastNoise.so";           To = "$PluginThirdParty\libs\Linux-arm64\libFastNoise.so" }
     )
+    # powershell -File hands a list over as one comma-joined string
+    $Platforms = @($Platforms | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+    foreach ($p in $Platforms) {
+        if (-not ($map | Where-Object { (Split-Path (Split-Path $_.To -Parent) -Leaf) -eq $p })) { throw "unknown platform: $p" }
+    }
     foreach ($m in $map) {
+        if ($Platforms.Count -gt 0 -and (Split-Path (Split-Path $m.To -Parent) -Leaf) -notin $Platforms) { continue }
         if (Test-Path $m.From) { Copy-Artifact -From $m.From -To $m.To }
         else { Write-Warning "not built yet, keeping existing: $($m.To)" }
     }

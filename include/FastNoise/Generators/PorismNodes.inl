@@ -170,6 +170,11 @@ class FastSIMD::DispatchClass<FastNoise::Clamp, SIMD> final : public virtual Fas
 // cannot be contracted because its mul and add sit behind a virtual call
 // boundary. Caught by FastNoise.BitEqual.ScaleBiasMatchesChain as a 1-ulp
 // drift; contraction is therefore switched off for exactly this kernel.
+// clang and GCC need more than a pragma: the mul and the add are FastSIMD
+// operators, inlined here but compiled with the translation unit's fast-math
+// flags, so the optimiser still fused them (1 ulp on the Linux build). An
+// empty asm with the product as a memory operand makes it a value that must
+// exist on its own, which no contraction can reach through.
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma fp_contract( off )
 #elif defined(__GNUC__) && !defined(__clang__)
@@ -185,11 +190,11 @@ class FastSIMD::DispatchClass<FastNoise::ScaleBias, SIMD> final : public virtual
     template<typename... P>
     FS_FORCEINLINE float32v GenT( int32v seed, P... pos ) const
     {
-#if defined(__clang__)
-#pragma clang fp contract( off )
-#endif
         // Two separate ops on purpose - see the bit-parity note at the top.
         float32v scaled = this->GetSourceValue( mSource, seed, pos... ) * this->GetSourceValue( mScale, seed, pos... );
+#if defined(__GNUC__)
+        __asm__( "" : "+m"( scaled ) );
+#endif
         return scaled + this->GetSourceValue( mBias, seed, pos... );
     }
 };
